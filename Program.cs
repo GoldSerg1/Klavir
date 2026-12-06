@@ -1,9 +1,20 @@
 
 using Klavir.Properties;
+using System;
 using System.Diagnostics;
+using System.Reflection.Metadata;
 using System.Runtime.InteropServices;
 
 
+
+// SystemTray App:
+// https://stackoverflow.com/questions/995195/how-can-i-make-a-net-windows-forms-application-that-only-runs-in-the-system-tra
+
+// LocalizationSample:
+// https://www.cyberforum.ru/windows-forms/thread2363262.html
+
+// Is it possible to hook into Hardware keyboard events at an Application level?
+// https://www.iditect.com/program-example/c--is-it-possible-to-hook-into-hardware-keyboard-events-at-an-application-level.html
 namespace Klavir
 {
     
@@ -20,7 +31,7 @@ namespace Klavir
 
             if (!singleton.WaitOne(TimeSpan.Zero, true))
             {
-                //MessageBox.Show("ГЏГ°ГЁГ«Г®Г¦ГҐГ­ГЁГҐ ГіГ¦ГҐ Г§Г ГЇГіГ№ГҐГ­Г®!");
+                //MessageBox.Show("Приложение уже запущено!");
                 singleton.Dispose();
                 Application.Exit();
             }
@@ -34,7 +45,7 @@ namespace Klavir
 
         }
 
-        // ГЏГ°ГҐГ®ГЎГ°Г Г§Г®ГўГ Г­ГЁГҐ Г­Г Г¦Г ГІГ®Г© ГЄГ«Г ГўГЁГёГЁ Гў ГІГҐГЄГ±ГІ Г¤Г«Гї Г®ГІГ®ГЎГ°Г Г¦ГҐГ­ГЁГї
+        // Преобразование нажатой клавиши в текст для отображения
         public static string Key2Str(KeyEventArgs e, bool kCtrl = false, bool kShift = false)
         {
             bool added = false;
@@ -63,8 +74,62 @@ namespace Klavir
             return res;
         }
 
+        // Метод, выводящий окно на передний план
+        private static void ForceForegroundWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return;
 
-        // Г„Г«Гї ГіГ±ГІГ Г­Г®ГўГЄГЁ ГЄГ«Г ГўГЁГ ГІГіГ°Г­Г®ГЈГ® ГµГіГЄГ 
+            ShowWindow(hWnd, SW_RESTORE);
+
+            IntPtr foreWnd = GetForegroundWindow();
+            uint foreThread = GetWindowThreadProcessId(foreWnd, out _);
+            uint targetThread = GetWindowThreadProcessId(hWnd, out _);
+            uint curThread = GetCurrentThreadId();
+
+            if (foreThread != curThread)
+                AttachThreadInput(curThread, foreThread, true);
+            if (targetThread != curThread)
+                AttachThreadInput(curThread, targetThread, true);
+
+            SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+
+            if (foreThread != curThread)
+                AttachThreadInput(curThread, foreThread, false);
+            if (targetThread != curThread)
+                AttachThreadInput(curThread, targetThread, false);
+        }
+
+        // Запуск процесса в отдельном потоке
+        private static void LaunchAndBringToFront(string pathExe)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(pathExe) { UseShellExecute = true };
+                Process? p = Process.Start(psi);
+                if (p == null) return;
+
+                try { p.WaitForInputIdle(5000); } catch { /* ... */ }
+
+                IntPtr hWnd = IntPtr.Zero;
+                for (int i = 0; i < 50; i++)
+                {
+                    p.Refresh();
+                    hWnd = p.MainWindowHandle;
+                    if (hWnd != IntPtr.Zero) break;
+                    Thread.Sleep(100);
+                }
+
+                if (hWnd != IntPtr.Zero)
+                    ForceForegroundWindow(hWnd);
+            }
+            catch { }
+        }
+
+        // Для установки клавиатурного хука
         private const int WH_KEYBOARD_LL = 13;
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_KEYUP = 0x0101;
@@ -72,8 +137,8 @@ namespace Klavir
         private static LowLevelKeyboardProc procHook = HookCallback;
         private static IntPtr hookID = IntPtr.Zero;
 
-        private static bool isCtrl = false;   // true, ГҐГ±Г«ГЁ ГЎГ»Г«Г  Г­Г Г¦Г ГІГ  (162=LCtrl,  163=RCtrl)
-        private static bool isShift = false;  // true, ГҐГ±Г«ГЁ ГЎГ»Г«Г  Г­Г Г¦Г ГІГ  (160=LShift, 161=RShift)
+        private static bool isCtrl = false;   // true, если была нажата (162=LCtrl,  163=RCtrl)
+        private static bool isShift = false;  // true, если была нажата (160=LShift, 161=RShift)
 
         private static IntPtr SetHook(LowLevelKeyboardProc proc)
         {
@@ -90,13 +155,13 @@ namespace Klavir
         {
             int kCode;
 
-            if (nCode >= 0 && wParam == (IntPtr)WM_KEYUP)  // ГЉГ«Г ГўГЁГёГ  Г®ГІГЇГіГ№ГҐГ­Г 
+            if (nCode >= 0 && wParam == (IntPtr)WM_KEYUP)  // Клавиша отпущена
             {
                 kCode = Marshal.ReadInt32(lParam);
                 if (kCode == 162 || kCode == 163) isCtrl = false;
                 else if (kCode == 160 || kCode == 161) isShift = false;
             }
-            if (nCode >= 0 && wParam == (IntPtr)WM_KEYDOWN) // ГЉГ«Г ГўГЁГёГ  Г­Г Г¦Г ГІГ 
+            if (nCode >= 0 && wParam == (IntPtr)WM_KEYDOWN) // Клавиша нажата
             {
                 kCode = Marshal.ReadInt32(lParam);
                 if (kCode == 162 || kCode == 163) isCtrl = true;
@@ -105,13 +170,22 @@ namespace Klavir
                 string kCodeStr = Key2Str(k, isCtrl, isShift);
                 //MyTrayApp.Save2Log(kCode.ToString() + "=" + kCodeStr);    // Log
                 string? pathExe = MyTrayApp.SearchInKeylist(kCodeStr);
-                if (pathExe != null) 
+                if (pathExe != null)
                 {
-                    Process.Start(pathExe);
+                    // ... hook-callback!
+                    ThreadPool.QueueUserWorkItem(_ => LaunchAndBringToFront(pathExe));
                 }
             }
             return CallNextHookEx(hookID, nCode, wParam, lParam);
         }
+
+        private const uint SW_RESTORE = 0x09;
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern int ShowWindow(IntPtr hWnd, uint Msg);
+
+        [DllImport("User32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
@@ -125,6 +199,38 @@ namespace Klavir
 
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        // new 
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+            int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        // ... SetWindowPos
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002; private const uint SWP_SHOWWINDOW = 0x0040;
+
+
     }
 
 
@@ -132,7 +238,7 @@ namespace Klavir
     {
         private NotifyIcon trayIcon;
 
-        public static string configName = "cfg.txt";
+        public static string configName = "Klavir.cfg";
         public static string programName = "Klavir.exe";
         public static string logPath = "";
 
@@ -141,18 +247,19 @@ namespace Klavir
 
         public MyTrayApp()
         {
-            // Г€Г­ГЁГ¶ГЁГ Г«ГЁГ§Г Г¶ГЁГї Tray Icon
+            // Инициализация Tray Icon
             trayIcon = new NotifyIcon()
             {
                 Icon = Resources.AppIcon,
+                Text = "Klavir - запуск приложений",
                 ContextMenuStrip = new ContextMenuStrip()
                 {
-                    Items = { new ToolStripMenuItem("ГЌГ Г±ГІГ°Г®Г©ГЄГЁ", null, Show), new ToolStripMenuItem("Г‚Г»ГµГ®Г¤", null, Exit) }
+                    Items = { new ToolStripMenuItem("Настройки", null, Show), new ToolStripMenuItem("Выход", null, Exit) }
                 },
                 Visible = true
             };
 
-            // Г‡Г ГЈГ°ГіГ§ГЁГІГј Г¤Г Г­Г­Г»ГҐ ГЁГ§ ГґГ Г©Г«Г 
+            // Загрузить данные из файла
             var path = AppDomain.CurrentDomain.BaseDirectory;
             string configPath = Path.Combine(path, configName);
 
@@ -165,19 +272,19 @@ namespace Klavir
                 }
             }
 
-            // Г‘ГґГ®Г°Г¬ГЁГ°Г®ГўГ ГІГј ГЇГіГІГј Г¤Г«Гї Г§Г ГЇГЁГ±ГЁ Г«Г®ГЈ-ГґГ Г©Г«Г 
+            // Сформировать путь для записи лог-файла
             logPath = Path.Combine(path, "log.txt");
         }
 
 
-        // ГЊГҐГ­Гѕ Exit
+        // Меню Exit
         void Exit(object? sender, EventArgs e)
         {
             trayIcon.Visible = false;
             Application.Exit();
         }
 
-        // ГЊГҐГ­Гѕ Show
+        // Меню Show
         void Show(object? sender, EventArgs e)
         {
             Form1 f = new Form1();
@@ -185,7 +292,7 @@ namespace Klavir
         }
 
 
-        // ГЋГЎГ°Г ГЎГ®ГІГ·ГЁГЄ Г№ГҐГ«Г·ГЄГ  Г«ГҐГўГ®Г© ГЄГ­Г®ГЇГЄГ®Г© Г¬Г»ГёГЁ
+        // Обработчик щелчка левой кнопкой мыши
         private void notifyIcon_Click(object sender, EventArgs e)
         {
             var eventArgs = e as MouseEventArgs;
@@ -197,7 +304,7 @@ namespace Klavir
             }
         }
 
-        // Г‘Г·ГЁГІГ Г­Г­ГіГѕ Г±ГІГ°Г®ГЄГі - Гў Г±Г«Г®ГўГ Г°Гј keylist
+        // Считанную строку - в словарь keylist
         public static void Str2keylist(string s)
         {
             if (s == null) return;
@@ -219,7 +326,7 @@ namespace Klavir
         }
 
 
-        // Г‚ГҐГ°Г­ГіГІГј ГЇГ® ГЇГ®Г«ГіГ·ГҐГ­Г­Г®Г© ГЄГ®Г¬ГЎГЁГ­Г Г¶ГЁГЁ ГЄГ«Г ГўГЁГё Г«ГЁГЎГ® Г±ГІГ°Г®ГЄГі Г¤Г«Гї Г§Г ГЇГіГ±ГЄГ  Г«ГЁГЎГ® null, ГҐГ±Г«ГЁ Г­ГҐ Г­Г Г©Г¤ГҐГ­Г®
+        // Вернуть по полученной комбинации клавиш либо строку для запуска либо null, если не найдено
         public static string? SearchInKeylist(string s)
         {
             string? res;
@@ -230,14 +337,14 @@ namespace Klavir
         }
 
 
-        // Г‡Г ГЇГЁГ±Г ГІГј Г±ГІГ°Г®ГЄГі Гў Г«Г®ГЈ ГЇГ® Г Г¤Г°ГҐГ±Гі logPath, ГҐГ±Г«ГЁ s != ""
+        // Записать строку в лог по адресу logPath, если s != ""
         public static async void Save2Log(string s)
         {
             if (s != null)
             {
                 if (s != "")
                 {
-                    // Г‡Г ГЇГЁГ±Г ГІГј Г±ГІГ°Г®ГЄГі Гў ГґГ Г©Г«
+                    // Записать строку в файл
                     using (StreamWriter writer = new StreamWriter(logPath, true))
                     {
                         await writer.WriteLineAsync(s);
